@@ -27,6 +27,7 @@ labels and Google OAuth verification all tell the same story.
 | Google OAuth refresh token | Google OAuth | Renew access without re-consent | Supabase Postgres, **encrypted at rest** (see below); server-side only | Deleted + revoked on disconnect/account deletion |
 | Gmail message metadata for matched messages: message/thread ID, sender, subject, date, snippet | Gmail API (`gmail.readonly`) | Detect application events; show the user why an update is suggested | Supabase Postgres, RLS-scoped to owner | View via suggested updates; deleted on disconnect (see retention) |
 | Suggested updates (proposed status change, matched application, confidence/reason, state: pending/accepted/rejected) | Derived from metadata | Ask-first approval flow | Supabase Postgres | Accept/reject; deleted with account |
+| Discovered application suggestions (company, role, category, inferred status, confidence, source sender/subject/snippet, first/last seen, email count, state: pending/accepted/dismissed) | Derived from metadata of unmatched recruiting email in the user's lookback window (15/30/90 days, default 15) | Let users add applications they already made without manual entry; dismissed rows are kept only to avoid re-suggesting | Supabase Postgres, RLS-scoped to owner | Add/dismiss in Gmail sync; deleted on Gmail-data deletion and with account. Nothing is tracked until the user approves |
 | Sync state (last sync time, history/page cursor, error state) | System | Incremental sync, avoid reprocessing | Supabase Postgres | Reset on disconnect |
 | Auto-update preference (default: off / ask-first) | User setting | Whether approved-type updates apply automatically | Supabase Postgres | Change any time |
 | Operational logs (timestamps, error codes, request IDs) | System | Debugging, abuse prevention | Hosting/Supabase logs | Must not contain message bodies, subjects, tokens or secrets |
@@ -78,6 +79,10 @@ Enoch is UK-based, so the working assumption is UK GDPR / Data Protection Act
   (disconnect in settings + Google-side revocation). The Google OAuth consent
   screen is not a substitute for Oppfolio's own explanation.
 - **Auto-update**: separate explicit opt-in on top of Gmail consent; default off.
+- **Auto-discovery** is part of Gmail sync consent: unmatched recruiting
+  metadata may be turned into a suggestion, but an application is only
+  created when the user explicitly approves it. Lookback window is
+  user-selectable (15 days default).
 - No pre-ticked boxes, no bundling Gmail consent into terms acceptance, no
   dark patterns. Record consent timestamp/version for accountability.
 - Special-category data: application emails could incidentally reveal e.g.
