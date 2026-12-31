@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" role="img" aria-label="Oppfolio — Every opportunity. One portfolio.">
+  <title>Oppfolio — Every opportunity. One portfolio.</title>
+  <defs>
+    <linearGradient id="card-a" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff5a3c"/><stop offset="0.55" stop-color="#ff8a4c"/><stop offset="1" stop-color="#ffb84d"/>
+    </linearGradient>
+    <linearGradient id="card-b" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff7a45"/><stop offset="0.55" stop-color="#ffa04d"/><stop offset="1" stop-color="#ffc44d"/>
+    </linearGradient>
+    <linearGradient id="card-c" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffb84d"/><stop offset="0.55" stop-color="#ffd24d"/><stop offset="1" stop-color="#ffe27a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff6d8" stop-opacity="0.95"/><stop offset="1" stop-color="#fff6d8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="630" fill="#281532"/>
+  <g transform="translate(96 119) scale(0.765625)">
+    <rect x="252" y="92" width="172" height="172" rx="34" fill="url(#card-c)"/>
+    <rect x="170" y="176" width="172" height="172" rx="34" fill="url(#card-b)"/>
+    <rect x="88" y="260" width="172" height="172" rx="34" fill="url(#card-a)"/>
+    <circle cx="372" cy="142" r="30" fill="url(#glow)"/>
+    <path d="M372 118 L378.5 135.5 L396 142 L378.5 148.5 L372 166 L365.5 148.5 L348 142 L365.5 135.5 Z" fill="#fff8e1"/>
+    <circle cx="398" cy="122" r="4" fill="#fff3c4"/>
+  </g>
+  <text x="560" y="292" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="96" font-weight="800" fill="#ffffff">Oppfolio</text>
+  <text x="564" y="356" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="38" font-weight="600" fill="#ffc44d">Every opportunity. One portfolio.</text>
+  <text x="564" y="414" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="28" fill="#d8c9e8">Jobs · Internships · Scholarships · Fellowships</text>
+</svg>
