@@ -79,6 +79,8 @@ export interface MatchResult {
 
 export interface UserGmailSettings {
   autoApplyEnabled: boolean;
+  /** How many days back sync scans for application email. */
+  lookbackDays: 15 | 30 | 90;
   /** Combined confidence required for auto-apply. Default 0.9. */
   autoApplyThreshold: number;
   /** Days to retain email-event metadata. */
@@ -88,6 +90,7 @@ export interface UserGmailSettings {
 export const DEFAULT_SETTINGS: UserGmailSettings = {
   // Safe default: always ask the user before changing an application.
   autoApplyEnabled: false,
+  lookbackDays: 15,
   autoApplyThreshold: 0.9,
   retentionDays: 365,
 };
@@ -121,5 +124,10 @@ export interface SyncSummary {
   suggestionsCreated: number;
   autoApplied: number;
   unmatched: number;
+  /** New "found in your inbox" application suggestions created. */
+  discoveredCreated: number;
+  /** Pending discovered suggestions refreshed with newer email. */
+  discoveredUpdated: number;
+  lookbackDays: 15 | 30 | 90;
   demo: boolean;
 }
