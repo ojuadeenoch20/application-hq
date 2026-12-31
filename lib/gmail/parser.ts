@@ -241,6 +241,7 @@ const ROLE_PATTERNS: RegExp[] = [
   /\bapplied for (?:the )?([A-Z][\w&/.'’-]*(?: [A-Z][\w&/.'’-]*){0,6})/,
   /\byour application for (?:the )?([A-Z][\w&/.'’-]*(?: [A-Z][\w&/.'’-]*){0,6})/,
   /\boffer (?:for|of) (?:the )?([A-Z][\w&/.'’-]*(?: [A-Z][\w&/.'’-]*){0,6}?)(?: role| position| at\b|$)/,
+  /\boffer you (?:the )?([A-Z][\w&/.'’-]*(?: [A-Z][\w&/.'’-]*){0,6}?) (?:role|position|internship|job)\b/,
 ];
 
 function extractRole(subject: string, snippet: string): string | null {
