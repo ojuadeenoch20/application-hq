@@ -4,8 +4,9 @@
 folder names are unchanged for now.)
 
 A multi-user tracker for jobs, internships and scholarship applications, built
-with Next.js 15 and Supabase, with optional read-only Gmail sync that proposes
-status updates from application-related email.
+with Next.js 15 and Supabase, with optional read-only Gmail sync that finds
+applications you have already made and proposes status updates from
+application-related email — no manual adding required.
 
 > **Status: development build, not production-ready.** It has not been
 > independently security-audited. Do not put real users or real mailboxes on it
@@ -38,16 +39,30 @@ status updates from application-related email.
    (`TOKEN_ENCRYPTION_KEY`). Disconnecting revokes the grant with Google and
    deletes the stored tokens.
 3. On sync, the server searches the mailbox for application-related messages
-   (confirmations, interview invites, offers, rejections, deadline reminders)
-   and matches them to tracked applications. **Only message metadata is stored**
+   (confirmations, interview invites, offers, rejections) from the user's
+   chosen lookback window — **past 15 days by default, or 30/90 days** — and
+   matches them to tracked applications. **Only message metadata is stored**
    (message/thread ID, sender, subject, date, snippet) — full bodies and
    attachments are not persisted. See `PRIVACY-DATA-MAP.md`.
-4. Each match becomes a **suggested update** in an inbox, showing the source
-   message metadata so the user can see why it was suggested.
-5. **Default is ask-first:** no status ever changes until the user accepts the
-   suggestion. Rejecting dismisses it. Users may explicitly opt in to
-   auto-update for high-confidence matches; it is off by default and can be
-   turned off again at any time.
+4. **Auto-discovery:** recruiting email that does not match a tracked
+   application becomes a **"Found in your inbox"** suggestion (company, role,
+   inferred status, source email). Multiple emails about the same
+   company + role collapse into one suggestion with the most advanced
+   status. The user taps **Add to Oppfolio** to track it, or dismisses it —
+   dismissed applications are never suggested again. Users do not have to
+   add applications manually.
+5. Each match to a tracked application becomes a **suggested update** in an
+   inbox, showing the source message metadata so the user can see why it
+   was suggested.
+6. **Default is ask-first:** nothing is added and no status ever changes until
+   the user accepts the suggestion. Users may explicitly opt in to
+   auto-update for high-confidence status matches; it is off by default and
+   can be turned off again at any time. Auto-update never creates new
+   applications — discovery always asks first.
+
+Existing deployments: run
+`supabase/migrations/002-suggested-applications.sql` in the Supabase SQL
+Editor (idempotent) before deploying this feature.
 
 ### Gmail and Google verification — read before promising this feature
 

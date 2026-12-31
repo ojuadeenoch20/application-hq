@@ -31,6 +31,7 @@ export interface DeleteAccountResult {
 }
 
 const TABLES_IN_ORDER = [
+  "suggested_applications",
   "suggested_updates",
   "email_events",
   "application_activity",
@@ -57,7 +58,7 @@ export async function deleteAccount(
       .from(table)
       .delete()
       .eq("user_id", userId)
-      .select("id");
+      .select(table === "user_settings" ? "user_id" : "id");
     if (error) {
       throw new Error(`Account deletion failed while clearing ${table}.`);
     }

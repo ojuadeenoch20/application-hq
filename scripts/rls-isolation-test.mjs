@@ -212,6 +212,7 @@ async function main() {
     for (const table of [
       "email_events",
       "suggested_updates",
+      "suggested_applications",
       "application_activity",
       "user_settings",
     ]) {

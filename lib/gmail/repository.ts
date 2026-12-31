@@ -1,8 +1,19 @@
 import type { ServiceSupabaseClient } from "@/lib/supabase/server";
+import {
+  discoveredApplicationTitle,
+  discoveredNextAction,
+  groupDiscoveryCandidates,
+  normalizeLookbackDays,
+  planDiscovery,
+  type DiscoveryCandidate,
+  type ExistingDiscovery,
+} from "./discovery";
 import type { SyncStore } from "./sync";
 import type {
   ApplicationRecord,
   ApplicationStatus,
+  EmailDerivedStatus,
+  PlannedEmailEvent,
   SyncPlan,
   UserGmailSettings,
 } from "./types";
@@ -50,17 +61,31 @@ export async function getSettings(
   db: ServiceSupabaseClient,
   userId: string,
 ): Promise<UserGmailSettings> {
-  const { data, error } = await db
+  let { data, error } = await db
     .from("user_settings")
-    .select("auto_apply_enabled, auto_apply_threshold, retention_days")
+    .select(
+      "auto_apply_enabled, auto_apply_threshold, retention_days, lookback_days",
+    )
     .eq("user_id", userId)
     .maybeSingle();
+  if (error && /lookback_days/.test(error.message)) {
+    // Pre-migration database (002 not run yet): fall back to defaults
+    // rather than breaking sync; lookback simply stays at 15 days.
+    ({ data, error } = await db
+      .from("user_settings")
+      .select("auto_apply_enabled, auto_apply_threshold, retention_days")
+      .eq("user_id", userId)
+      .maybeSingle());
+  }
   throwIfError(error, "Failed to load settings");
   if (!data) return { ...DEFAULT_SETTINGS };
   return {
     autoApplyEnabled: Boolean(data.auto_apply_enabled),
     autoApplyThreshold: Number(data.auto_apply_threshold),
     retentionDays: Number(data.retention_days),
+    lookbackDays: normalizeLookbackDays(
+      (data as Record<string, unknown>).lookback_days,
+    ),
   };
 }
 
@@ -80,6 +105,9 @@ export async function updateSettings(
       3650,
       Math.max(30, Math.round(patch.retentionDays ?? current.retentionDays)),
     ),
+    lookbackDays: normalizeLookbackDays(
+      patch.lookbackDays ?? current.lookbackDays,
+    ),
   };
   const { error } = await db.from("user_settings").upsert(
     {
@@ -87,6 +115,7 @@ export async function updateSettings(
       auto_apply_enabled: next.autoApplyEnabled,
       auto_apply_threshold: next.autoApplyThreshold,
       retention_days: next.retentionDays,
+      lookback_days: next.lookbackDays,
       updated_at: new Date().toISOString(),
     },
     { onConflict: "user_id" },
@@ -223,9 +252,6 @@ export function createSyncStore(db: ServiceSupabaseClient): SyncStore {
 
     async applyPlan(userId, plan: SyncPlan, options) {
       const source = options.demo ? "demo" : "gmail";
-      if (plan.events.length === 0) {
-        return { newEvents: 0, suggestionsCreated: 0, autoApplied: 0, unmatched: 0 };
-      }
 
       const rows = plan.events.map(({ email, parsed, match, combinedConfidence, decision }) => ({
         user_id: userId,
@@ -251,13 +277,16 @@ export function createSyncStore(db: ServiceSupabaseClient): SyncStore {
       // Idempotent insert: unique(user_id, gmail_message_id) + ignore
       // duplicates means a repeated/concurrent sync inserts nothing new,
       // and only genuinely inserted rows come back for follow-up writes.
-      const { data: inserted, error } = await db
-        .from("email_events")
-        .upsert(rows, {
-          onConflict: "user_id,gmail_message_id",
-          ignoreDuplicates: true,
-        })
-        .select("id, gmail_message_id");
+      const { data: inserted, error } =
+        rows.length === 0
+          ? { data: [], error: null }
+          : await db
+              .from("email_events")
+              .upsert(rows, {
+                onConflict: "user_id,gmail_message_id",
+                ignoreDuplicates: true,
+              })
+              .select("id, gmail_message_id");
       throwIfError(error, "Failed to store email events");
 
       const insertedByMessageId = new Map<string, string>(
@@ -375,11 +404,34 @@ export function createSyncStore(db: ServiceSupabaseClient): SyncStore {
         }
       }
 
+      // Auto-discovery: unmatched recruiting email (including events
+      // stored by earlier syncs, so enabling this feature backfills)
+      // becomes "found in your inbox" suggestions. Nothing is added to
+      // the tracker until the user approves.
+      const discovered = await discoverApplications(db, userId, {
+        source,
+        lookbackDays: options.lookbackDays,
+      }).catch((error: unknown) => {
+        // Migration 002 not run yet: status sync must keep working;
+        // discovery simply stays off until the table exists.
+        const message = error instanceof Error ? error.message : "";
+        if (/suggested_applications|lookback_days/.test(message) &&
+            /does not exist|schema cache|Could not find/i.test(message)) {
+          console.error(
+            "[gmail:discovery] suggested_applications missing; run migration 002",
+          );
+          return { created: 0, updated: 0, suppressed: 0 };
+        }
+        throw error;
+      });
+
       return {
         newEvents: insertedByMessageId.size,
         suggestionsCreated,
         autoApplied,
         unmatched,
+        discoveredCreated: discovered.created,
+        discoveredUpdated: discovered.updated,
       };
     },
   };
@@ -581,6 +633,15 @@ export async function deleteAllGmailData(
         db.from("suggested_updates").delete().eq("user_id", userId).select("id"),
     ],
     [
+      "discoveredApplications",
+      () =>
+        db
+          .from("suggested_applications")
+          .delete()
+          .eq("user_id", userId)
+          .select("id"),
+    ],
+    [
       "emailEvents",
       () => db.from("email_events").delete().eq("user_id", userId).select("id"),
     ],
@@ -596,4 +657,311 @@ export async function deleteAllGmailData(
     counts[name] = Array.isArray(data) ? data.length : 0;
   }
   return counts;
+}
+
+// ---------------------------------------------------------- auto-discovery
+
+function candidateRow(
+  userId: string,
+  source: "gmail" | "demo",
+  c: DiscoveryCandidate,
+) {
+  return {
+    user_id: userId,
+    dedupe_key: c.dedupeKey,
+    company: truncate(c.company, 120),
+    role: c.role ? truncate(c.role, 160) : null,
+    category: c.category,
+    inferred_status: c.status,
+    confidence: c.confidence,
+    source,
+    latest_email_event_id: c.sourceEmailEventId,
+    source_gmail_message_id: c.sourceGmailMessageId,
+    source_sender: truncate(c.sourceSender, 200),
+    source_subject: truncate(c.sourceSubject, 300),
+    source_snippet: truncate(c.sourceSnippet, 280),
+    first_seen_at: c.firstSeenAt,
+    last_seen_at: c.lastSeenAt,
+    email_count: c.emailCount,
+    extracted_date: c.extractedDate,
+    status: "pending",
+    updated_at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Group stored unmatched recruiting events inside the lookback window
+ * into discovered-application suggestions. Running from stored events
+ * (not just this sync's new mail) means the feature backfills mail from
+ * earlier syncs, and dismissed/accepted decisions stay suppressed.
+ */
+export async function discoverApplications(
+  db: ServiceSupabaseClient,
+  userId: string,
+  options: { source: "gmail" | "demo"; lookbackDays: 15 | 30 | 90 },
+): Promise<{ created: number; updated: number; suppressed: number }> {
+  let query = db
+    .from("email_events")
+    .select(
+      "id, gmail_message_id, thread_id, sender, subject, snippet, received_at, parsed_company, parsed_role, proposed_status, parse_confidence, extracted_date",
+    )
+    .eq("user_id", userId)
+    .eq("source", options.source)
+    .is("application_id", null)
+    .not("parsed_company", "is", null)
+    .not("proposed_status", "is", null)
+    .order("received_at", { ascending: true })
+    .limit(500);
+  if (options.source === "gmail") {
+    const cutoff = new Date(
+      Date.now() - options.lookbackDays * 86_400_000,
+    ).toISOString();
+    query = query.gte("received_at", cutoff);
+  }
+  const { data: rows, error } = await query;
+  throwIfError(error, "Failed to load unmatched email events");
+  if (!rows || rows.length === 0)
+    return { created: 0, updated: 0, suppressed: 0 };
+
+  const eventIdByMessageId = new Map<string, string>();
+  const events: PlannedEmailEvent[] = rows.map(
+    (row: Record<string, unknown>) => {
+      eventIdByMessageId.set(String(row.gmail_message_id), String(row.id));
+      return {
+        email: {
+          gmailMessageId: String(row.gmail_message_id),
+          threadId: (row.thread_id as string | null) ?? null,
+          from: String(row.sender ?? ""),
+          subject: String(row.subject ?? ""),
+          snippet: String(row.snippet ?? ""),
+          receivedAt: String(row.received_at),
+        },
+        parsed: {
+          gmailMessageId: String(row.gmail_message_id),
+          isRecruiting: true,
+          status: row.proposed_status as EmailDerivedStatus,
+          company: String(row.parsed_company),
+          role: (row.parsed_role as string | null) ?? null,
+          senderDomain: null,
+          extractedDate: (row.extracted_date as string | null) ?? null,
+          parseConfidence: Number(row.parse_confidence ?? 0),
+          signals: [],
+        },
+        match: null,
+        combinedConfidence: Number(row.parse_confidence ?? 0),
+        decision: "record_only" as const,
+      };
+    },
+  );
+
+  const candidates = groupDiscoveryCandidates(events).map((c) => ({
+    ...c,
+    sourceEmailEventId:
+      eventIdByMessageId.get(c.sourceGmailMessageId) ?? null,
+  }));
+  if (candidates.length === 0)
+    return { created: 0, updated: 0, suppressed: 0 };
+
+  const [{ data: existingRows, error: existingError }, applications] =
+    await Promise.all([
+      db
+        .from("suggested_applications")
+        .select(
+          "id, dedupe_key, company, role, status, inferred_status, email_count, last_seen_at",
+        )
+        .eq("user_id", userId)
+        .eq("source", options.source)
+        .limit(1000),
+      createSyncStore(db).listApplications(userId),
+    ]);
+  throwIfError(existingError, "Failed to load discovered applications");
+
+  const existing: ExistingDiscovery[] = (existingRows ?? []).map(
+    (row: Record<string, unknown>) => ({
+      id: String(row.id),
+      dedupeKey: String(row.dedupe_key),
+      company: String(row.company),
+      role: (row.role as string | null) ?? null,
+      status: row.status as ExistingDiscovery["status"],
+    }),
+  );
+  const existingById = new Map(
+    (existingRows ?? []).map((row: Record<string, unknown>) => [
+      String(row.id),
+      row,
+    ]),
+  );
+
+  const plan = planDiscovery({ candidates, existing, applications });
+
+  let created = 0;
+  if (plan.create.length > 0) {
+    const { data: inserted, error: insertError } = await db
+      .from("suggested_applications")
+      .upsert(
+        plan.create.map((c) => candidateRow(userId, options.source, c)),
+        {
+          onConflict: "user_id,source,dedupe_key",
+          ignoreDuplicates: true,
+        },
+      )
+      .select("id");
+    throwIfError(insertError, "Failed to create discovered applications");
+    created = (inserted ?? []).length;
+  }
+
+  let updated = 0;
+  for (const { id, candidate } of plan.update) {
+    const prior = existingById.get(id);
+    const changed =
+      !prior ||
+      prior.inferred_status !== candidate.status ||
+      Number(prior.email_count) !== candidate.emailCount ||
+      String(prior.last_seen_at) !== candidate.lastSeenAt;
+    if (!changed) continue;
+    const { error: updateError } = await db
+      .from("suggested_applications")
+      .update(candidateRow(userId, options.source, candidate))
+      .eq("id", id)
+      .eq("user_id", userId)
+      .eq("status", "pending");
+    throwIfError(updateError, "Failed to update discovered application");
+    updated += 1;
+  }
+
+  return { created, updated, suppressed: plan.suppressed };
+}
+
+export async function listPendingDiscovered(
+  db: ServiceSupabaseClient,
+  userId: string,
+) {
+  const { data, error } = await db
+    .from("suggested_applications")
+    .select(
+      "id, company, role, category, inferred_status, confidence, source, source_sender, source_subject, source_snippet, first_seen_at, last_seen_at, email_count, extracted_date, status, created_at",
+    )
+    .eq("user_id", userId)
+    .eq("status", "pending")
+    .order("last_seen_at", { ascending: false })
+    .limit(100);
+  throwIfError(error, "Failed to load discovered applications");
+  return data ?? [];
+}
+
+/**
+ * Approve: create the tracked application (inferred status/category),
+ * mark the suggestion accepted, log activity with the source email.
+ * Dismiss: mark dismissed; sync will never re-suggest this company+role.
+ * Both claim the row with a conditional pending-only update first, so a
+ * double-tap / race cannot create two applications.
+ */
+export async function resolveDiscovered(
+  db: ServiceSupabaseClient,
+  userId: string,
+  suggestionId: string,
+  action: "approve" | "dismiss",
+): Promise<{ status: string; applicationId: string | null }> {
+  const { data: suggestion, error } = await db
+    .from("suggested_applications")
+    .select("*")
+    .eq("id", suggestionId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  throwIfError(error, "Failed to load discovered application");
+  if (!suggestion) throw new Error("Discovered application not found.");
+  if (suggestion.status !== "pending") {
+    throw new Error(
+      `Discovered application has already been ${suggestion.status}.`,
+    );
+  }
+
+  if (action === "dismiss") {
+    const { data: claimed, error: claimError } = await db
+      .from("suggested_applications")
+      .update({ status: "dismissed", resolved_at: new Date().toISOString() })
+      .eq("id", suggestionId)
+      .eq("user_id", userId)
+      .eq("status", "pending")
+      .select("id");
+    throwIfError(claimError, "Failed to dismiss discovered application");
+    if (!claimed || claimed.length === 0)
+      throw new Error("Discovered application has already been resolved.");
+    return { status: "dismissed", applicationId: null };
+  }
+
+  // Claim first (pending -> accepted) so concurrent approves lose here
+  // instead of both inserting an application.
+  const { data: claimed, error: claimError } = await db
+    .from("suggested_applications")
+    .update({ status: "accepted", resolved_at: new Date().toISOString() })
+    .eq("id", suggestionId)
+    .eq("user_id", userId)
+    .eq("status", "pending")
+    .select("id");
+  throwIfError(claimError, "Failed to accept discovered application");
+  if (!claimed || claimed.length === 0)
+    throw new Error("Discovered application has already been resolved.");
+
+  const title = discoveredApplicationTitle({
+    company: suggestion.company,
+    role: suggestion.role,
+    category: suggestion.category,
+  });
+  const { data: application, error: insertError } = await db
+    .from("applications")
+    .insert({
+      user_id: userId,
+      title,
+      organization: truncate(String(suggestion.company), 120),
+      category: suggestion.category,
+      status: suggestion.inferred_status,
+      deadline: suggestion.extracted_date ?? null,
+      next_action: discoveredNextAction(
+        suggestion.inferred_status as EmailDerivedStatus,
+      ),
+    })
+    .select("id")
+    .single();
+  if (insertError || !application) {
+    // Roll the claim back so the user can retry.
+    await db
+      .from("suggested_applications")
+      .update({ status: "pending", resolved_at: null })
+      .eq("id", suggestionId)
+      .eq("user_id", userId);
+    throw new Error(
+      `Failed to create application: ${insertError?.message ?? "unknown"}`,
+    );
+  }
+
+  await db
+    .from("suggested_applications")
+    .update({ accepted_application_id: application.id })
+    .eq("id", suggestionId)
+    .eq("user_id", userId);
+
+  // Link the source email event to the new application so future syncs
+  // match against it instead of re-discovering it.
+  if (suggestion.latest_email_event_id) {
+    await db
+      .from("email_events")
+      .update({ application_id: application.id })
+      .eq("id", suggestion.latest_email_event_id)
+      .eq("user_id", userId);
+  }
+
+  await insertActivity(db, {
+    userId,
+    applicationId: application.id,
+    emailEventId: suggestion.latest_email_event_id ?? null,
+    source: suggestion.source === "demo" ? "demo" : "gmail",
+    eventType: "application_discovered",
+    fromStatus: null,
+    toStatus: suggestion.inferred_status,
+    summary: `Added ${title} at ${suggestion.company} from Gmail (${suggestion.inferred_status})`,
+    gmailMessageId: suggestion.source_gmail_message_id ?? null,
+  });
+
+  return { status: "accepted", applicationId: application.id };
 }

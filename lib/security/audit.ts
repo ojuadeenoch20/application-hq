@@ -23,6 +23,8 @@ export type SecurityEvent =
   | "gmail_data_deleted"
   | "suggestion_approved"
   | "suggestion_rejected"
+  | "discovered_approved"
+  | "discovered_dismissed"
   | "settings_changed"
   | "account_deleted"
   | "account_delete_failed"

@@ -61,6 +61,21 @@ interface Suggestion {
   state: "pending" | "approved" | "rejected" | "auto";
 }
 
+interface Discovered {
+  id: string;
+  company: string;
+  role: string;
+  category: string;
+  status: string;
+  confidence: number; // 0-100
+  subject: string;
+  sender: string;
+  snippet: string;
+  when: string;
+  emailCount: number;
+  state: "pending" | "accepted" | "dismissed";
+}
+
 interface SampleEmail {
   id: string;
   sender: string;
@@ -171,25 +186,52 @@ function normaliseSuggestions(data: unknown, apps: AppRow[]): Suggestion[] {
   if (!Array.isArray(list)) return [];
   return list.map((raw, i) => {
     const r = asRecord(raw);
-    const appId = pickStr(r, "application_id", "applicationId", "appId", "app_id");
+    const appRow = asRecord(r.application);
+    const mail = asRecord(r.email_event ?? r.emailEvent);
+    const appId = pickStr(r, "application_id", "applicationId", "appId", "app_id") || pickStr(appRow, "id");
     const app = apps.find((a) => a.id === appId);
     const rawConf = typeof r.confidence === "number" ? r.confidence : 0;
     return {
       id: pickStr(r, "id") || `suggestion-${i}`,
       appId,
-      appTitle: pickStr(r, "application_title", "appTitle", "title") || app?.title || "Application",
-      organization: pickStr(r, "organization", "organisation") || app?.organization || "",
-      fromStatus: pickStr(r, "from_status", "fromStatus", "current_status") || app?.status || "—",
-      toStatus: pickStr(r, "to_status", "toStatus", "suggested_status", "status"),
+      appTitle: pickStr(r, "application_title", "appTitle", "title") || pickStr(appRow, "title") || app?.title || pickStr(mail, "parsed_role") || "Application",
+      organization: pickStr(r, "organization", "organisation") || pickStr(appRow, "organization") || app?.organization || pickStr(mail, "parsed_company"),
+      fromStatus: pickStr(r, "previous_status", "from_status", "fromStatus", "current_status") || app?.status || "—",
+      toStatus: pickStr(r, "proposed_status", "to_status", "toStatus", "suggested_status"),
       confidence: rawConf <= 1 ? Math.round(rawConf * 100) : Math.round(rawConf),
-      subject: pickStr(r, "subject", "email_subject") || "(no subject)",
-      sender: pickStr(r, "sender", "from", "email_from"),
-      snippet: pickStr(r, "snippet", "preview", "excerpt"),
+      subject: pickStr(r, "subject", "email_subject") || pickStr(mail, "subject") || "(no subject)",
+      sender: pickStr(r, "sender", "from", "email_from") || pickStr(mail, "sender"),
+      snippet: pickStr(r, "snippet", "preview", "excerpt") || pickStr(mail, "snippet"),
       reason: pickStr(r, "reason", "explanation") || "Matched from a recruiting email.",
       nextAction: pickStr(r, "next_action", "nextAction") || undefined,
       state: "pending" as const,
     };
-  }).filter((s) => s.toStatus);
+  }).filter((x) => x.toStatus);
+}
+
+/** Normalise /api/gmail/discovered rows into our Discovered type. */
+function normaliseDiscovered(data: unknown): Discovered[] {
+  const list = Array.isArray(data) ? data : (asRecord(data).discovered as unknown);
+  if (!Array.isArray(list)) return [];
+  return list.map((raw, i) => {
+    const r = asRecord(raw);
+    const rawConf = typeof r.confidence === "number" ? r.confidence : 0;
+    const seen = pickStr(r, "last_seen_at", "lastSeenAt");
+    return {
+      id: pickStr(r, "id") || `discovered-${i}`,
+      company: pickStr(r, "company", "organization", "organisation"),
+      role: pickStr(r, "role", "title") || "Application",
+      category: pickStr(r, "category") || "Other",
+      status: pickStr(r, "inferred_status", "inferredStatus", "status"),
+      confidence: rawConf <= 1 ? Math.round(rawConf * 100) : Math.round(rawConf),
+      subject: pickStr(r, "source_subject", "subject") || "(no subject)",
+      sender: pickStr(r, "source_sender", "sender"),
+      snippet: pickStr(r, "source_snippet", "snippet"),
+      when: seen ? new Date(seen).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "",
+      emailCount: typeof r.email_count === "number" ? r.email_count : 1,
+      state: "pending" as const,
+    };
+  }).filter((d) => d.company && d.status);
 }
 
 /* --------------------------------------------------------------- demo seed */
@@ -249,6 +291,35 @@ function demoSuggestions(): Suggestion[] {
       snippet: "After careful consideration, we won't be moving forward with your application on this occasion…",
       reason: "Wording looks like a rejection, but it came from a no-reply address — worth a human check.",
       state: "pending",
+    },
+  ];
+}
+
+function demoDiscovered(): Discovered[] {
+  return [
+    {
+      id: "demo-d1", company: "Cobalt Finance", role: "Graduate Analyst", category: "Job",
+      status: "Offer", confidence: 95,
+      subject: "Your offer letter from Cobalt Finance",
+      sender: "hiring@cobaltfinance.example",
+      snippet: "Congratulations! We are pleased to offer you the Graduate Analyst position…",
+      when: "2 days ago", emailCount: 1, state: "pending",
+    },
+    {
+      id: "demo-d2", company: "Marlin Retail Group", role: "Operations Associate", category: "Job",
+      status: "Rejected", confidence: 92,
+      subject: "Update on your application to Marlin Retail Group",
+      sender: "careers@marlinretail.example",
+      snippet: "We have decided to move forward with other candidates…",
+      when: "Yesterday", emailCount: 2, state: "pending",
+    },
+    {
+      id: "demo-d3", company: "Aurora Trust", role: "Future Leaders Scholarship", category: "Scholarship",
+      status: "Submitted", confidence: 90,
+      subject: "Application received — Future Leaders Scholarship",
+      sender: "scholarships@auroratrust.example",
+      snippet: "Thank you for applying. We have received your application…",
+      when: "3 days ago", emailCount: 1, state: "pending",
     },
   ];
 }
@@ -333,6 +404,8 @@ export default function Home() {
   const [scanning, setScanning] = useState(false);
   const [demoSynced, setDemoSynced] = useState(false);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [discovered, setDiscovered] = useState<Discovered[]>([]);
+  const [lookbackDays, setLookbackDays] = useState<15 | 30 | 90>(15);
   const [emails, setEmails] = useState<SampleEmail[]>([]);
   const [autoUpdate, setAutoUpdate] = useState(false);
 
@@ -450,11 +523,18 @@ export default function Home() {
     setLastSync(pickStr(r, "lastSyncAt", "last_sync_at", "lastSync", "lastSyncedAt") || null);
     const settings = asRecord(r.settings);
     if (typeof settings.autoApplyEnabled === "boolean") setAutoUpdate(settings.autoApplyEnabled);
+    if (settings.lookbackDays === 15 || settings.lookbackDays === 30 || settings.lookbackDays === 90)
+      setLookbackDays(settings.lookbackDays);
+  }, []);
+
+  const loadDiscovered = useCallback(async () => {
+    const { ok, data } = await apiFetch("/api/gmail/discovered");
+    if (ok) setDiscovered(normaliseDiscovered(data));
   }, []);
 
   useEffect(() => {
-    if (session?.user && !demo) void checkGmailStatus();
-  }, [session, demo, checkGmailStatus]);
+    if (session?.user && !demo) { void checkGmailStatus(); void loadDiscovered(); }
+  }, [session, demo, checkGmailStatus, loadDiscovered]);
 
   /* real activity timeline from the server (Gmail + manual events) */
   const loadActivity = useCallback(async () => {
@@ -539,7 +619,7 @@ export default function Home() {
       }
       await db?.auth.signOut().catch(() => undefined);
       setSession(null);
-      setRows([]); setActivity([]); setSuggestions([]);
+      setRows([]); setActivity([]); setSuggestions([]); setDiscovered([]);
       setDeleteConfirm(""); setDeletePassword("");
       say("success", "Your account and data have been deleted. Gmail access was revoked.");
     } finally { setDeleting(false); }
@@ -552,6 +632,7 @@ export default function Home() {
   function enterDemo() {
     setDemoRows(demoApps());
     setSuggestions([]);
+    setDiscovered([]);
     setEmails([]);
     setActivity(demoActivity());
     setGmailConnected(false);
@@ -567,6 +648,7 @@ export default function Home() {
     setDemo(false);
     setDemoRows([]);
     setSuggestions([]);
+    setDiscovered([]);
     setEmails([]);
     setActivity([]);
     setGmailConnected(false);
@@ -788,6 +870,7 @@ export default function Home() {
       setGmailConnected(false);
       setGmailEmail("");
       setSuggestions([]);
+      setDiscovered([]);
       setEmails([]);
       setDemoSynced(false);
       setLastSync(null);
@@ -800,6 +883,7 @@ export default function Home() {
       setGmailConnected(false);
       setGmailEmail("");
       setSuggestions([]);
+      setDiscovered([]);
       say("success", "Gmail disconnected. Oppfolio can no longer read your inbox.");
       log("🔌", "Disconnected Gmail");
     } else {
@@ -833,6 +917,7 @@ export default function Home() {
         }
         setDemoSynced(true);
         setEmails(demoEmails());
+        setDiscovered(demoDiscovered());
         const found = demoSuggestions();
         let autoApplied = 0;
         const resolved = found.map((s) => {
@@ -844,7 +929,7 @@ export default function Home() {
         });
         setSuggestions(resolved);
         resolved.filter((s) => s.state === "auto").forEach((s) => applySuggestionLocally(s, true));
-        log("🔄", `Synced demo Gmail: ${found.length} suggested updates found${autoApplied ? `, ${autoApplied} auto-applied` : ""}`);
+        log("🔄", `Synced demo Gmail: ${found.length} suggested updates and 3 discovered applications found${autoApplied ? `, ${autoApplied} auto-applied` : ""}`);
         say("success", autoApplied
           ? `Sync complete. ${autoApplied} high-confidence update${autoApplied > 1 ? "s were" : " was"} auto-applied; the rest need your approval below.`
           : `Sync complete. ${found.length} suggested updates are waiting for your approval below.`);
@@ -860,16 +945,21 @@ export default function Home() {
         : "Gmail sync failed. Your applications were not changed; please try again.");
       return;
     }
-    const found = await apiFetch("/api/gmail/suggestions");
+    const [found, foundDiscovered] = await Promise.all([
+      apiFetch("/api/gmail/suggestions"),
+      apiFetch("/api/gmail/discovered"),
+    ]);
+    if (foundDiscovered.ok) setDiscovered(normaliseDiscovered(foundDiscovered.data));
     setScanning(false);
     setLastSync("Just now");
     if (found.ok) {
       const list = normaliseSuggestions(found.data, rows);
       setSuggestions(list);
       log("🔄", `Synced Gmail: ${list.length} suggested update${list.length === 1 ? "" : "s"} found`);
-      say(list.length ? "success" : "info", list.length
-        ? `${list.length} suggested update${list.length > 1 ? "s are" : " is"} waiting for your approval.`
-        : "Inbox scanned — no application updates found this time.");
+      const discoveredCount = foundDiscovered.ok ? normaliseDiscovered(foundDiscovered.data).length : 0;
+      say(list.length || discoveredCount ? "success" : "info", list.length || discoveredCount
+        ? `${list.length} suggested update${list.length === 1 ? "" : "s"} and ${discoveredCount} discovered application${discoveredCount === 1 ? "" : "s"} waiting for your review.`
+        : `Inbox scanned (past ${lookbackDays} days) — no application updates found this time.`);
     } else {
       say("info", "Sync finished, but suggestions couldn't be loaded. Try syncing again.");
     }
@@ -894,6 +984,48 @@ export default function Home() {
     say(approve ? "success" : "info", approve
       ? `${s.organization} is now ${s.toStatus}. Nice — one less thing to track by hand.`
       : `Suggestion dismissed. ${s.organization} stays ${s.fromStatus}.`);
+  }
+
+  async function resolveDiscovered(d: Discovered, approve: boolean) {
+    if (!demo) {
+      const { ok } = await apiFetch(`/api/gmail/discovered/${encodeURIComponent(d.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: approve ? "approve" : "dismiss" }),
+      });
+      if (!ok) {
+        say("error", "That didn't go through — it's still waiting below. Please try again.");
+        return;
+      }
+      if (approve) { void loadRows(); void loadActivity(); }
+    } else if (approve) {
+      setDemoRows((prev) => [{
+        id: uid("demo"), title: d.role, organization: d.company,
+        category: d.category, status: d.status, deadline: null,
+        next_action: "Added from your inbox (demo)",
+      }, ...prev]);
+    }
+    setDiscovered((prev) => prev.map((x) => (x.id === d.id ? { ...x, state: approve ? "accepted" : "dismissed" } : x)));
+    log(approve ? "📥" : "🚫", approve
+      ? `Added ${d.role} at ${d.company} from Gmail (${d.status})${demo ? " (demo)" : ""}`
+      : `Dismissed discovered application: ${d.role} at ${d.company}`);
+    say(approve ? "success" : "info", approve
+      ? `${d.role} at ${d.company} is now in your portfolio as ${d.status}.`
+      : `Dismissed. We won't suggest ${d.company} again.`);
+  }
+
+  function changeLookback(days: 15 | 30 | 90) {
+    setLookbackDays(days);
+    if (!demo && session?.user) {
+      void apiFetch("/api/gmail/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lookbackDays: days }),
+      }).then(({ ok }) => {
+        if (!ok) say("error", "Couldn't save the scan window — it will apply to this session only.");
+      });
+    }
+    say("info", `Next sync will scan the past ${days} days of application email.`);
   }
 
   /* ---------------------------------------------------------- derived */
@@ -944,6 +1076,7 @@ export default function Home() {
   }, [apps, search, statusFilter, categoryFilter, sort]);
 
   const pendingSuggestions = suggestions.filter((s) => s.state === "pending");
+  const pendingDiscovered = discovered.filter((d) => d.state === "pending");
   const signedIn = Boolean(session?.user);
 
   /* ------------------------------------------------------------ pieces */
@@ -1063,6 +1196,70 @@ export default function Home() {
     );
   }
 
+  function renderDiscoveredPanel() {
+    if (!gmailConnected && discovered.length === 0) return null;
+    return (
+      <section className="panel" aria-labelledby="discovered-heading">
+        <div className="panel-head">
+          <div>
+            <h2 id="discovered-heading">📥 Found in your inbox {pendingDiscovered.length > 0 && <span className="nav-badge" style={{ display: "inline-grid", verticalAlign: "middle" }}>{pendingDiscovered.length}</span>}</h2>
+            <p className="sub">
+              Applications from the past {lookbackDays} days that you haven't added yet.
+              Nothing is tracked until you tap Add — dismiss anything that isn't yours and we won't suggest it again.
+            </p>
+          </div>
+        </div>
+        {discovered.length === 0 ? (
+          <div className="empty">
+            <span className="empty-icon" aria-hidden="true">🔍</span>
+            <h3>No new applications found yet</h3>
+            <p>Hit Sync now and Oppfolio will look through the past {lookbackDays} days of application email for opportunities you haven't added.</p>
+          </div>
+        ) : discovered.map((d) => {
+          const resolved = d.state !== "pending";
+          return (
+            <article className={`suggestion ${resolved ? "resolved" : ""}`} key={d.id}>
+              <div className="suggestion-top">
+                <span className="avatar" style={avatarStyle(d.company)} aria-hidden="true">{initials(d.company)}</span>
+                <h3>{d.role} · <span style={{ color: "var(--muted)", fontWeight: 600 }}>{d.company}</span></h3>
+                <div className="confidence" aria-label={`${d.confidence}% confidence`}>
+                  <strong>{d.confidence}%</strong>
+                  <span>confidence</span>
+                </div>
+              </div>
+              <div className="confidence-bar" aria-hidden="true">
+                <div className="confidence-fill" style={{ width: `${d.confidence}%` }} />
+              </div>
+              <p className="status-change">
+                <span className={`chip status-pill status-${d.status}`}>{d.status}</span>
+                <span className="chip">{CATEGORY_ICON[d.category] ?? "✦"} {d.category}</span>
+                {d.when && <span className="chip">📅 {d.when}</span>}
+                {d.emailCount > 1 && <span className="chip">✉️ {d.emailCount} emails</span>}
+                {d.state === "accepted" && <span className="chip ok">✅ Added by you</span>}
+                {d.state === "dismissed" && <span className="chip">🚫 Dismissed by you</span>}
+              </p>
+              <div className="email-quote">
+                <span className="from">✉️ {d.sender || "Recruiting email"}{demo ? " · sample email" : ""}</span>
+                <b>{d.subject}</b>
+                {d.snippet && <span>“{d.snippet}”</span>}
+              </div>
+              {!resolved && (
+                <div className="suggestion-actions">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => void resolveDiscovered(d, true)}>
+                    ＋ Add to Oppfolio
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void resolveDiscovered(d, false)}>
+                    ✕ Dismiss
+                  </button>
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </section>
+    );
+  }
+
   function renderActivityList(limit?: number) {
     const items = limit ? activity.slice(0, limit) : activity;
     if (items.length === 0) {
@@ -1124,6 +1321,18 @@ export default function Home() {
           </section>
         )}
 
+        {pendingDiscovered.length > 0 && (
+          <section className="panel" aria-labelledby="discovered-overview-heading">
+            <div className="panel-head">
+              <div>
+                <h2 id="discovered-overview-heading">📥 {pendingDiscovered.length} application{pendingDiscovered.length > 1 ? "s" : ""} found in your inbox</h2>
+                <p className="sub">From the past {lookbackDays} days — add the ones that are yours, no manual typing.</p>
+              </div>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setView("gmail")}>Review now</button>
+            </div>
+          </section>
+        )}
+
         <section className="panel" aria-labelledby="pipeline-heading">
           <div className="panel-head">
             <div>
@@ -1135,7 +1344,7 @@ export default function Home() {
             <div className="empty">
               <span className="empty-icon" aria-hidden="true">🗺️</span>
               <h3>Your pipeline is empty</h3>
-              <p>Add your first job, internship, scholarship or fellowship and watch it move from Interested to Offer.</p>
+              <p>Connect Gmail and Oppfolio will find applications you've already made — or add your first job, internship, scholarship or fellowship by hand.</p>
               <button type="button" className="btn btn-primary" onClick={openAdd}>＋ Add application</button>
             </div>
           ) : (
@@ -1280,8 +1489,8 @@ export default function Home() {
           </h2>
           <p>
             {gmailConnected
-              ? <>Connected as <b>{gmailEmail || "your Google account"}</b>. Sync scans recent recruiting email (read-only) and suggests status changes — {autoUpdate ? `high-confidence matches (${AUTO_UPDATE_THRESHOLD}%+) apply automatically, the rest ask you first.` : "you approve every change before it happens."}</>
-              : "Connect Gmail and Oppfolio will spot interview invites, assessments, offers and rejections in your recruiting email, then suggest status updates. By default, nothing changes until you approve it."}
+              ? <>Connected as <b>{gmailEmail || "your Google account"}</b>. Sync scans application email from the past {lookbackDays} days (read-only), finds applications you haven't added yet, and suggests status changes — {autoUpdate ? `high-confidence matches (${AUTO_UPDATE_THRESHOLD}%+) apply automatically, the rest ask you first.` : "you approve everything before it happens."}</>
+              : "Connect Gmail and Oppfolio will find the applications you've already made — no manual adding — plus spot interview invites, assessments, offers and rejections. By default, nothing is added or changed until you approve it."}
           </p>
           {gmailConnected ? (
             <div className="connected-line">
@@ -1295,6 +1504,14 @@ export default function Home() {
               <button type="button" className="btn btn-outline-white" onClick={() => void disconnectGmail()} disabled={scanning}>
                 Disconnect
               </button>
+              <label className="lookback-label" htmlFor="lookback-select">Scan past</label>
+              <select id="lookback-select" className="lookback-select" value={lookbackDays}
+                aria-label="How many days back Gmail sync scans"
+                onChange={(e) => changeLookback(Number(e.target.value) as 15 | 30 | 90)}>
+                <option value={15}>15 days</option>
+                <option value={30}>30 days</option>
+                <option value={90}>90 days</option>
+              </select>
             </div>
           ) : (
             <div className="connected-line">
@@ -1318,6 +1535,7 @@ export default function Home() {
           )}
         </section>
 
+        {renderDiscoveredPanel()}
         {renderSuggestionsPanel()}
 
         <section className="panel" aria-labelledby="consent-heading">
