@@ -150,7 +150,7 @@ function memoryStore(settings: UserGmailSettings = DEFAULT_SETTINGS) {
           }
         }
       }
-      return { newEvents, suggestionsCreated, autoApplied, unmatched };
+      return { newEvents, suggestionsCreated, autoApplied, unmatched, discoveredCreated: 0, discoveredUpdated: 0 };
     },
   };
   return { store, apps, suggestionCount: () => suggestions };
@@ -169,6 +169,7 @@ describe("runSync (orchestration)", () => {
     expect(first.suggestionsCreated).toBe(3);
     expect(first.autoApplied).toBe(0); // default: always ask
     expect(first.ignoredNonRecruiting).toBe(1);
+    expect(first.lookbackDays).toBe(15);
 
     const second = await runSync({
       userId: "user-1",
@@ -187,6 +188,7 @@ describe("runSync (orchestration)", () => {
       autoApplyEnabled: true,
       autoApplyThreshold: 0.85,
       retentionDays: 365,
+      lookbackDays: 15,
     });
     const summary = await runSync({
       userId: "user-1",
