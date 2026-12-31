@@ -17,7 +17,7 @@ export const dynamic = "force-dynamic";
  * GET  /api/gmail/settings
  * PUT/PATCH /api/gmail/settings
  *   { autoApplyEnabled?: boolean, autoApplyThreshold?: number (0.5..1),
- *     retentionDays?: number (30..3650) }
+ *     retentionDays?: number (30..3650), lookbackDays?: 15 | 30 | 90 }
  * Auto-apply defaults OFF ("always ask"); enabling it is an explicit
  * opt-in and still requires high combined confidence per email.
  */
@@ -43,7 +43,7 @@ async function update(request: NextRequest) {
     });
     if (limited) return limited;
     const raw = await readJsonBody(request);
-    assertOnlyKeys(raw, ["autoApplyEnabled", "autoApplyThreshold", "retentionDays"]);
+    assertOnlyKeys(raw, ["autoApplyEnabled", "autoApplyThreshold", "retentionDays", "lookbackDays"]);
     const body = raw as Partial<UserGmailSettings>;
     const patch: Partial<UserGmailSettings> = {};
     if (body.autoApplyEnabled !== undefined) {
@@ -83,6 +83,15 @@ async function update(request: NextRequest) {
       }
       patch.retentionDays = body.retentionDays;
     }
+    if (body.lookbackDays !== undefined) {
+      if (![15, 30, 90].includes(body.lookbackDays)) {
+        return NextResponse.json(
+          { error: "lookbackDays must be 15, 30 or 90." },
+          { status: 400 },
+        );
+      }
+      patch.lookbackDays = body.lookbackDays;
+    }
     const settings = await updateSettings(auth.ctx.db, auth.ctx.user.id, patch);
     await recordSecurityEvent(auth.ctx.db, {
       userId: auth.ctx.user.id,
@@ -91,6 +100,7 @@ async function update(request: NextRequest) {
       metadata: {
         autoApplyEnabled: settings.autoApplyEnabled,
         retentionDays: settings.retentionDays,
+        lookbackDays: settings.lookbackDays,
       },
     });
     return NextResponse.json({ settings });
