@@ -14,6 +14,13 @@
 import { CSSProperties, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { validatePassword } from "@/lib/security/validate";
+import {
+  RESET_EXPIRED_MESSAGE,
+  RESET_NEUTRAL_MESSAGE,
+  isRecoveryLanding,
+  recoveryLinkError,
+  validateNewPassword,
+} from "@/lib/auth/password-reset";
 
 /* ------------------------------------------------------------------ types */
 
@@ -292,7 +299,10 @@ export default function Home() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
 
   // auth form
-  const [authMode, setAuthMode] = useState<"signup" | "signin">("signup");
+  const [authMode, setAuthMode] = useState<"signup" | "signin" | "reset">("signup");
+  const [recovery, setRecovery] = useState(false); // arrived via reset email link
+  const [resetExpired, setResetExpired] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
@@ -378,9 +388,39 @@ export default function Home() {
     db.auth.getSession()
       .then(({ data }) => { if (mounted) { setSession(data.session); setAuthLoading(false); } })
       .catch(() => { if (mounted) setAuthLoading(false); });
-    const { data } = db.auth.onAuthStateChange((_event, s) => setSession(s));
+    const { data } = db.auth.onAuthStateChange((event, s) => {
+      setSession(s);
+      if (event === "PASSWORD_RECOVERY") { setRecovery(true); setResetExpired(false); }
+    });
     return () => { mounted = false; data.subscription.unsubscribe(); };
   }, [db]);
+
+  /* password-recovery landing: ?reset=1 marker or Supabase hash */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const { search, hash } = window.location;
+    if (!isRecoveryLanding(search, hash)) return;
+    if (recoveryLinkError(search, hash)) {
+      setAuthMode("reset");
+      setResetExpired(true);
+      return;
+    }
+    // Session may already exist (link processed before listener attached);
+    // PASSWORD_RECOVERY event covers the rest. If no session arrives,
+    // the expired-link notice shows once auth loading finishes.
+    setRecovery(true);
+  }, []);
+
+  useEffect(() => {
+    if (recovery && !authLoading && !session) {
+      const t = setTimeout(() => {
+        setRecovery(false);
+        setAuthMode("reset");
+        setResetExpired(true);
+      }, 2500);
+      return () => clearTimeout(t);
+    }
+  }, [recovery, authLoading, session]);
 
   const loadRows = useCallback(async () => {
     if (!db) return;
@@ -556,6 +596,52 @@ export default function Home() {
       else say("success", authMode === "signup" ? "Welcome to Oppfolio!" : "Welcome back!");
     } catch {
       say("error", "Something went wrong reaching the sign-in service. Please try again.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleResetRequest(e: FormEvent) {
+    e.preventDefault();
+    if (!db) { say("error", "Sign-in isn't configured in this build yet — try the demo instead."); return; }
+    setAuthBusy(true);
+    setNotice(null);
+    setResetExpired(false);
+    try {
+      await db.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: `${window.location.origin}/?reset=1`,
+      });
+    } catch {
+      // Deliberately swallowed: same neutral message either way (anti-enumeration).
+    } finally {
+      setAuthBusy(false);
+      say("success", RESET_NEUTRAL_MESSAGE);
+    }
+  }
+
+  async function handleSetNewPassword(e: FormEvent) {
+    e.preventDefault();
+    if (!db) return;
+    const policyError = validateNewPassword(password, confirmPassword);
+    if (policyError) { say("error", policyError); return; }
+    setAuthBusy(true);
+    setNotice(null);
+    try {
+      const { error } = await db.auth.updateUser({ password });
+      if (error) {
+        say("error", "Couldn't update your password. The reset link may have expired — request a new one.");
+        setRecovery(false);
+        setAuthMode("reset");
+        setResetExpired(true);
+      } else {
+        setPassword("");
+        setConfirmPassword("");
+        setRecovery(false);
+        window.history.replaceState(null, "", window.location.pathname);
+        say("success", "Password updated. Welcome back to Oppfolio!");
+      }
+    } catch {
+      say("error", "Something went wrong updating your password. Please try again.");
     } finally {
       setAuthBusy(false);
     }
@@ -1491,7 +1577,7 @@ export default function Home() {
     );
   }
 
-  if (!signedIn && !demo) {
+  if ((!signedIn || recovery) && !demo) {
     return (
       <main className="landing">
         <div className="landing-inner">
@@ -1540,14 +1626,23 @@ export default function Home() {
             </section>
 
             <section className="authcard" id="auth" aria-labelledby="auth-heading">
-              <h2 id="auth-heading">{authMode === "signup" ? "Create your workspace" : "Welcome back"}</h2>
+              <h2 id="auth-heading">
+                {recovery ? "Set a new password"
+                  : authMode === "reset" ? "Reset your password"
+                  : authMode === "signup" ? "Create your workspace" : "Welcome back"}
+              </h2>
               <p className="muted small" style={{ margin: 0 }}>
-                {authMode === "signup" ? "Free to start. Your applications stay private to your account." : "Sign in to pick up your pipeline where you left it."}
+                {recovery ? "Choose a new password for your Oppfolio account."
+                  : authMode === "reset" ? "Enter your account email and we'll send you a reset link."
+                  : authMode === "signup" ? "Free to start. Your applications stay private to your account."
+                  : "Sign in to pick up your pipeline where you left it."}
               </p>
-              <div className="auth-tabs" role="tablist" aria-label="Sign in or create account">
-                <button type="button" role="tab" aria-selected={authMode === "signup"} onClick={() => setAuthMode("signup")}>Create account</button>
-                <button type="button" role="tab" aria-selected={authMode === "signin"} onClick={() => setAuthMode("signin")}>Sign in</button>
-              </div>
+              {!recovery && authMode !== "reset" && (
+                <div className="auth-tabs" role="tablist" aria-label="Sign in or create account">
+                  <button type="button" role="tab" aria-selected={authMode === "signup"} onClick={() => setAuthMode("signup")}>Create account</button>
+                  <button type="button" role="tab" aria-selected={authMode === "signin"} onClick={() => setAuthMode("signin")}>Sign in</button>
+                </div>
+              )}
               {noticeBar}
               {!db && (
                 <p className="notice" style={{ marginBottom: 16 }}>
@@ -1555,24 +1650,70 @@ export default function Home() {
                   <span>Account sign-in isn't configured in this build yet. The demo below shows the full experience.</span>
                 </p>
               )}
-              <form className="auth-form" onSubmit={(e) => void handleAuth(e)}>
-                <label className="field">
-                  Email address
-                  <input type="email" required autoComplete="email" placeholder="you@example.com"
-                    value={email} onChange={(e) => setEmail(e.target.value)} />
-                </label>
-                <label className="field">
-                  Password
-                  <input type="password" required minLength={authMode === "signup" ? 10 : 1}
-                    autoComplete={authMode === "signup" ? "new-password" : "current-password"}
-                    placeholder={authMode === "signup" ? "10+ characters, upper, lower, number" : "Your password"}
-                    value={password} onChange={(e) => setPassword(e.target.value)} />
-                </label>
-                <button type="submit" className="btn btn-primary btn-block" disabled={authBusy || !db} style={{ padding: 14 }}>
-                  {authBusy ? <><span className="spinner" aria-hidden="true" /> One moment…</>
-                    : authMode === "signup" ? "Create account" : "Sign in"}
-                </button>
-              </form>
+              {resetExpired && authMode === "reset" && !recovery && (
+                <p className="notice" role="alert" style={{ marginBottom: 16 }}>
+                  <span aria-hidden="true">⚠️</span>
+                  <span>{RESET_EXPIRED_MESSAGE}</span>
+                </p>
+              )}
+              {recovery ? (
+                <form className="auth-form" onSubmit={(e) => void handleSetNewPassword(e)}>
+                  <label className="field">
+                    New password
+                    <input type="password" required minLength={10} autoComplete="new-password"
+                      placeholder="10+ characters, upper, lower, number"
+                      value={password} onChange={(e) => setPassword(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    Confirm new password
+                    <input type="password" required minLength={10} autoComplete="new-password"
+                      placeholder="Repeat your new password"
+                      value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
+                  </label>
+                  <button type="submit" className="btn btn-primary btn-block" disabled={authBusy || !db} style={{ padding: 14 }}>
+                    {authBusy ? <><span className="spinner" aria-hidden="true" /> One moment…</> : "Set new password"}
+                  </button>
+                </form>
+              ) : authMode === "reset" ? (
+                <form className="auth-form" onSubmit={(e) => void handleResetRequest(e)}>
+                  <label className="field">
+                    Email address
+                    <input type="email" required autoComplete="email" placeholder="you@example.com"
+                      value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </label>
+                  <button type="submit" className="btn btn-primary btn-block" disabled={authBusy || !db} style={{ padding: 14 }}>
+                    {authBusy ? <><span className="spinner" aria-hidden="true" /> One moment…</> : "Send reset link"}
+                  </button>
+                  <button type="button" className="link-btn" onClick={() => { setAuthMode("signin"); setResetExpired(false); }}>
+                    ← Back to sign in
+                  </button>
+                </form>
+              ) : (
+                <form className="auth-form" onSubmit={(e) => void handleAuth(e)}>
+                  <label className="field">
+                    Email address
+                    <input type="email" required autoComplete="email" placeholder="you@example.com"
+                      value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    Password
+                    <input type="password" required minLength={authMode === "signup" ? 10 : 1}
+                      autoComplete={authMode === "signup" ? "new-password" : "current-password"}
+                      placeholder={authMode === "signup" ? "10+ characters, upper, lower, number" : "Your password"}
+                      value={password} onChange={(e) => setPassword(e.target.value)} />
+                  </label>
+                  {authMode === "signin" && (
+                    <button type="button" className="link-btn" style={{ justifySelf: "end" }}
+                      onClick={() => { setAuthMode("reset"); setNotice(null); }}>
+                      Forgot password?
+                    </button>
+                  )}
+                  <button type="submit" className="btn btn-primary btn-block" disabled={authBusy || !db} style={{ padding: 14 }}>
+                    {authBusy ? <><span className="spinner" aria-hidden="true" /> One moment…</>
+                      : authMode === "signup" ? "Create account" : "Sign in"}
+                  </button>
+                </form>
+              )}
               <div className="auth-divider" aria-hidden="true">OR</div>
               <button type="button" className="btn btn-secondary btn-block" onClick={enterDemo} style={{ padding: 14 }}>
                 ▶ Explore the demo — no account needed
