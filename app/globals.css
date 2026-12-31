@@ -557,3 +557,11 @@ button.list-row:hover { background: var(--surface-2); border-radius: 10px; }
   .head-actions .btn { flex: 1; }
   .toolbar select { flex: 1; }
 }
+
+.lookback-label { font-size: 13px; font-weight: 700; color: rgba(255,255,255,.9); }
+.lookback-select {
+  border-radius: 999px; border: 1px solid rgba(255,255,255,.45);
+  background: rgba(255,255,255,.14); color: #fff; font-weight: 700;
+  padding: 8px 12px; min-height: 40px;
+}
+.lookback-select option { color: #1c1026; }
