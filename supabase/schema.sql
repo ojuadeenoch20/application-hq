@@ -17,6 +17,10 @@ alter table public.applications enable row level security;
 revoke all on public.applications from anon;
 revoke all on public.applications from authenticated;
 grant select,insert,update,delete on public.applications to authenticated;
+-- Server-side Gmail sync / account deletion use the service role and
+-- filter by user_id explicitly; grant explicitly because projects
+-- created without automatic Data API grants have no default privileges.
+grant select,insert,update,delete on public.applications to service_role;
 drop policy if exists "own_select" on public.applications;
 create policy "own_select" on public.applications for select to authenticated using((select auth.uid())=user_id);
 drop policy if exists "own_insert" on public.applications;
