@@ -1,0 +1,30 @@
+# Dependabot: weekly dependency updates.
+# npm minor/patch updates are grouped into a single PR to keep review noise
+# low; major updates arrive as individual PRs and should be reviewed
+# deliberately (read changelogs, check for new install scripts).
+# Security updates are opened by Dependabot as soon as they are available,
+# independent of this schedule (requires Dependabot alerts enabled in repo
+# settings).
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "deps"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci"
