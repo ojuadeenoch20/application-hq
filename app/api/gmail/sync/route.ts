@@ -28,6 +28,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * POST /api/gmail/sync  { demo?: boolean, maxResults?: number }
+ * Scan window comes from the user's lookback setting (15/30/90 days,
+ * default 15) and is passed to Gmail as newer_than:Nd.
  *
  * Real mode: decrypts the stored token server-side (refreshing if
  * expired), fetches metadata for likely recruiting mail, then runs the
@@ -68,7 +70,10 @@ export async function POST(request: NextRequest) {
     }
     const config = getGmailConfig();
     const demo = body.demo === true || !config.configured;
-    const maxResults = (body.maxResults as number | undefined) ?? 50;
+    const settings = await getSettings(db, user.id);
+    const maxResults =
+      (body.maxResults as number | undefined) ??
+      (settings.lookbackDays === 90 ? 100 : settings.lookbackDays === 30 ? 75 : 50);
 
     let emails: EmailMetadata[];
     if (demo) {
@@ -107,7 +112,11 @@ export async function POST(request: NextRequest) {
           tokenExpiresAt: refreshed.expiresAt,
         });
       }
-      emails = await fetchRecruitingEmails({ accessToken, maxResults });
+      emails = await fetchRecruitingEmails({
+        accessToken,
+        maxResults,
+        daysBack: settings.lookbackDays,
+      });
     }
 
     const summary = await runSync({
@@ -118,7 +127,6 @@ export async function POST(request: NextRequest) {
     });
 
     if (!demo) await markSynced(db, user.id);
-    const settings = await getSettings(db, user.id);
     const retentionDeleted = await applyRetention(
       db,
       user.id,
@@ -134,6 +142,8 @@ export async function POST(request: NextRequest) {
         scanned: summary.scanned,
         suggestionsCreated: summary.suggestionsCreated,
         autoApplied: summary.autoApplied,
+        discoveredCreated: summary.discoveredCreated,
+        lookbackDays: summary.lookbackDays,
       },
     });
     return NextResponse.json({ ...summary, retentionDeleted });
