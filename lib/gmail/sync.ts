@@ -112,12 +112,14 @@ export interface SyncStore {
   applyPlan(
     userId: string,
     plan: SyncPlan,
-    options: { demo: boolean },
+    options: { demo: boolean; lookbackDays: 15 | 30 | 90 },
   ): Promise<{
     newEvents: number;
     suggestionsCreated: number;
     autoApplied: number;
     unmatched: number;
+    discoveredCreated: number;
+    discoveredUpdated: number;
   }>;
 }
 
@@ -140,6 +142,7 @@ export async function runSync(args: {
   });
   const applied = await args.store.applyPlan(args.userId, plan, {
     demo: args.demo,
+    lookbackDays: settings.lookbackDays,
   });
   return {
     scanned: args.emails.length,
@@ -149,6 +152,9 @@ export async function runSync(args: {
     suggestionsCreated: applied.suggestionsCreated,
     autoApplied: applied.autoApplied,
     unmatched: applied.unmatched,
+    discoveredCreated: applied.discoveredCreated,
+    discoveredUpdated: applied.discoveredUpdated,
+    lookbackDays: settings.lookbackDays,
     demo: args.demo,
   };
 }
