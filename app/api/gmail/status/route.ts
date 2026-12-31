@@ -17,7 +17,7 @@ export async function GET() {
     const { user, db } = auth.ctx;
 
     const config = getGmailConfig();
-    const [connection, settings, pending, events] = await Promise.all([
+    const [connection, settings, pending, events, discovered] = await Promise.all([
       getConnection(db, user.id),
       getSettings(db, user.id),
       db
@@ -29,6 +29,11 @@ export async function GET() {
         .from("email_events")
         .select("id", { count: "exact", head: true })
         .eq("user_id", user.id),
+      db
+        .from("suggested_applications")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", user.id)
+        .eq("status", "pending"),
     ]);
 
     return NextResponse.json({
@@ -42,6 +47,7 @@ export async function GET() {
       scopes: connection?.scopes ?? null,
       settings,
       pendingSuggestions: pending.count ?? 0,
+      pendingDiscovered: discovered.error ? 0 : (discovered.count ?? 0),
       emailEvents: events.count ?? 0,
     });
   } catch (error) {
