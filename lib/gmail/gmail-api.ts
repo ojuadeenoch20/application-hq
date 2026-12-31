@@ -15,7 +15,8 @@ const API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
  * Server-side search narrowing to likely recruiting mail, so we scan far
  * fewer messages. The rules parser still makes the final call per email.
  */
-export function buildRecruitingQuery(daysBack = 180): string {
+export function buildRecruitingQuery(daysBack = 15): string {
+  const days = [15, 30, 90].includes(daysBack) ? daysBack : 15;
   const terms = [
     '"application received"',
     '"thank you for applying"',
@@ -31,7 +32,7 @@ export function buildRecruitingQuery(daysBack = 180): string {
     "interview",
     "assessment",
   ].join(" OR ");
-  return `newer_than:${daysBack}d -category:promotions -category:social (${terms})`;
+  return `newer_than:${days}d -category:promotions -category:social (${terms})`;
 }
 
 async function gmailFetch<T>(
@@ -160,7 +161,7 @@ export async function fetchRecruitingEmails(args: {
   const fetchFn = args.fetchFn ?? fetch;
   const { ids } = await listMessageIds({
     accessToken: args.accessToken,
-    query: buildRecruitingQuery(args.daysBack ?? 180),
+    query: buildRecruitingQuery(args.daysBack ?? 15),
     maxResults: args.maxResults ?? 50,
     fetchFn,
   });
