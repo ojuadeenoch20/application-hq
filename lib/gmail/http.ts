@@ -14,9 +14,10 @@ import { ValidationError } from "@/lib/security/validate";
 
 /**
  * Shared helpers for /api/gmail/* and /api/account/* route handlers.
- * Client-facing errors are generic — provider/internal details, tokens
- * and email content are never returned or logged (route label + error
- * class only).
+ * Client-facing errors are generic + a safe error code. Logs carry the
+ * route, error class, code and a sanitised message (tokens, secrets,
+ * email addresses and long opaque values stripped) so failures are
+ * diagnosable without leaking PII.
  */
 
 export const OAUTH_STATE_COOKIE = "gmail_oauth_state";
@@ -58,27 +59,71 @@ export async function requireAuth(): Promise<
   return { ok: true, ctx: { user, db } };
 }
 
+/**
+ * Sanitise an error message for server logs: strip anything that could
+ * be a token, secret, email address or long opaque value, and cap the
+ * length. Provider/DB messages (e.g. PostgREST "permission denied for
+ * table applications", Gmail API status) survive so failures are
+ * diagnosable from logs alone.
+ */
+export function sanitizeErrorMessage(message: string): string {
+  return message
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "[email]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/\b(?:sb_secret|sb_publishable)_[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[jwt]")
+    .replace(/\b[A-Za-z0-9_+/=-]{40,}\b/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
+/** Map an internal error to a safe, stable code for logs + JSON body. */
+export function errorCodeFor(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const gmail = message.match(/Gmail API request failed \((\d{3})\)/);
+  if (gmail) return `gmail_api_${gmail[1]}`;
+  if (/Google token request failed/i.test(message)) return "google_token";
+  if (/permission denied/i.test(message)) return "db_permission";
+  if (/does not exist|schema cache|Could not find the table/i.test(message))
+    return "db_schema";
+  if (/violates .*constraint|duplicate key/i.test(message)) return "db_constraint";
+  if (/decrypt|encryption key|unrecognised format/i.test(message))
+    return "token_decrypt";
+  if (/Failed to (load|store|create|record|save|delete|apply|refresh|update)/i.test(message))
+    return "db_error";
+  return "internal";
+}
+
 export function errorResponse(route: string, error: unknown): NextResponse {
   if (error instanceof ValidationError) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
+    return NextResponse.json(
+      { error: error.message, code: "validation" },
+      { status: 400 },
+    );
   }
-  console.error(
-    `[api:${route}] ${error instanceof Error ? error.name : "UnknownError"}`,
-  );
+  const code = errorCodeFor(error);
+  const name = error instanceof Error ? error.name : "UnknownError";
+  const detail =
+    error instanceof Error ? sanitizeErrorMessage(error.message) : "";
+  console.error(`[api:${route}] ${name} code=${code} ${detail}`.trim());
   const message = error instanceof Error ? error.message : "";
   // Only safe, pre-written domain messages are surfaced; everything else
-  // collapses to a generic error so internals never leak.
+  // collapses to a generic error + safe code so internals never leak.
   if (/not found/i.test(message)) {
-    return NextResponse.json({ error: "Not found." }, { status: 404 });
+    return NextResponse.json(
+      { error: "Not found.", code: "not_found" },
+      { status: 404 },
+    );
   }
   if (/already been/i.test(message)) {
     return NextResponse.json(
-      { error: "That action has already been completed." },
+      { error: "That action has already been completed.", code: "already_done" },
       { status: 409 },
     );
   }
   return NextResponse.json(
-    { error: "Something went wrong. Please try again." },
+    { error: "Something went wrong. Please try again.", code },
     { status: 500 },
   );
 }
